@@ -1,0 +1,26 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Try the packaged CLI outside the checkout
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          npm install --prefix demo ./palguna1121-mcp-task-*.tgz
+          export PATH="$RUNNER_TEMP/demo/node_modules/.bin:$PATH"
+          export MCP_TASK_CATALOG="$RUNNER_TEMP/demo/catalog.json"
+          mcp-task init
+          mcp-task list --json
+          mcp-task tools demo --brief | grep -qx echo
+          mcp-task call demo echo message=hello | jq -e '.message == "hello"'

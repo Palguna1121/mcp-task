@@ -1,0 +1,7 @@
+{
+  "local": {
+    "servers": {
+      "demo": { "builtin": "demo" }
+    }
+  }
+}

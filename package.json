@@ -1,0 +1,13 @@
+{
+  "name": "@palguna1121/mcp-task",
+  "version": "0.1.0",
+  "description": "Call one MCP server at a time from your shell or coding agent.",
+  "license": "MIT",
+  "repository": "github:Palguna1121/mcp-task",
+  "type": "module",
+  "bin": { "mcp-task": "bin/mcp-task.js" },
+  "files": ["bin", "src", "catalog.example.json", "skills"],
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test" },
+  "dependencies": { "mcporter": "0.15.0" }
+}

@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+*.tgz
+catalog.json
+catalog.json.*
+runtime/
+*backups/
+claude-mcp-*.json
