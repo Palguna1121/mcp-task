@@ -16,7 +16,7 @@ async function workspace(t) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'mcp-task test-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const catalog = join(dir, 'catalog.json');
-  const env = { ...process.env, MCP_TASK_CATALOG: catalog };
+  const env = { ...process.env, MCP_TASK_CATALOG: catalog, XDG_STATE_HOME: dir };
   async function run(...args) {
     const result = await execute(process.execPath, [cli, ...args], { cwd: dir, env, timeout: 10000 });
     return result.stdout.trim();
@@ -128,4 +128,49 @@ test('HTTP discovery uses the configured URL and respects tool restrictions', as
   await writeFile(catalog, JSON.stringify({ local: { servers: { remote: entry } } }));
   assert.equal(await run('tools', 'remote', '--brief'), 'read');
   await assert.rejects(run('call', 'remote', 'write'), /blocked by configuration/);
+});
+
+test('keep-alive shares a server, isolates workspaces and expires idle sessions', async t => {
+  const { catalog, dir, run } = await workspace(t);
+  const script = join(dir, 'counter.cjs');
+  await writeFile(script, `
+    let count = 0;
+    const lines = require('node:readline').createInterface({ input: process.stdin });
+    lines.on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) return;
+      let result = { tools: [] };
+      if (method === 'initialize') {
+        result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'counter', version: '1' } };
+      } else if (method === 'tools/call') {
+        result = { content: [], structuredContent: { pid: process.pid, count: ++count } };
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    });
+  `);
+  const entry = { command: process.execPath, args: [script] };
+  await writeFile(catalog, JSON.stringify({ local: { servers: { counter: entry } } }));
+  const call = async (...options) => JSON.parse(await run('call', 'counter', 'increment', '--keep-alive', ...options));
+  const status = async () => JSON.parse(await run('status', '--json'));
+  const otherRoot = ['--root', tmpdir()];
+  try {
+    const [first, second] = await Promise.all([call(), call()]);
+    assert.equal(first.pid, second.pid);
+    assert.deepEqual([first.count, second.count].sort(), [1, 2]);
+    const other = await call(...otherRoot);
+    assert.notEqual(first.pid, other.pid);
+    assert.equal((await status()).length, 2);
+    await run('stop', 'counter', ...otherRoot);
+    assert.equal((await status()).length, 1);
+    const last = await call('--idle-seconds', '1');
+    assert.deepEqual(last, { pid: first.pid, count: 3 });
+    for (let i = 0; i < 30 && (await status()).length; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(await status(), []);
+    for (const pid of [first.pid, other.pid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  } finally {
+    await run('stop', 'counter');
+    await run('stop', 'counter', ...otherRoot);
+  }
 });

@@ -24,3 +24,45 @@ jobs:
           mcp-task list --json
           mcp-task tools demo --brief | grep -qx echo
           mcp-task call demo echo message=hello | jq -e '.message == "hello"'
+
+  binary:
+    name: Build and test ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: windows-latest, target: windows-x64 }
+          - { runner: windows-11-arm, target: windows-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: npm ci
+      - run: npm run build
+      - name: Verify the compiled CLI
+        run: node --test test/standalone.test.js
+      - name: Package executable
+        shell: bash
+        run: |
+          mkdir artifacts
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp dist/mcp-task.exe artifacts/mcp-task-${{ matrix.target }}.exe
+          else
+            gzip -c dist/mcp-task > artifacts/mcp-task-${{ matrix.target }}.gz
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-task-${{ matrix.target }}
+          path: artifacts/*
+          compression-level: 0
+          retention-days: 5

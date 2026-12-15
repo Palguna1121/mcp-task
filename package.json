@@ -1,6 +1,6 @@
 {
   "name": "@palguna1121/mcp-task",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Call one MCP server at a time from your shell or coding agent.",
   "license": "MIT",
   "repository": "github:Palguna1121/mcp-task",
@@ -8,6 +8,9 @@
   "bin": { "mcp-task": "bin/mcp-task.js" },
   "files": ["bin", "src", "catalog.example.json", "skills"],
   "engines": { "node": ">=24" },
-  "scripts": { "test": "node --test" },
+  "scripts": {
+    "test": "node --test test/cli.test.js",
+    "build": "bun build --compile --define MCP_TASK_COMPILED=true --no-compile-autoload-dotenv --no-compile-autoload-bunfig bin/mcp-task.js --outfile dist/mcp-task"
+  },
   "dependencies": { "mcporter": "0.15.0" }
 }

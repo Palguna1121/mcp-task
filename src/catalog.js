@@ -1,7 +1,9 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import example from '../catalog.example.json' with { type: 'json' };
+
+export const cliArgs = typeof MCP_TASK_COMPILED !== 'undefined' ? [] : [process.argv[1]];
 
 export function catalogPath(path) {
   const config = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
@@ -9,9 +11,8 @@ export function catalogPath(path) {
 }
 
 export async function initialize(path) {
-  const example = await readFile(new URL('../catalog.example.json', import.meta.url));
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, example, { flag: 'wx', mode: 0o600 });
+  await writeFile(path, JSON.stringify(example, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 }
 
 export function isObject(value) {
@@ -88,8 +89,7 @@ export async function serverDefinition(name, entry, root) {
   if (!(await stat(cwd)).isDirectory()) throw new Error('Expected a directory for cwd');
   if (entry.builtin !== undefined) {
     if (entry.builtin !== 'demo') throw new Error('Unknown builtin server');
-    const demo = fileURLToPath(new URL('./demo.js', import.meta.url));
-    definition.command = { kind: 'stdio', command: process.execPath, args: [demo], cwd };
+    definition.command = { kind: 'stdio', command: process.execPath, args: [...cliArgs, '--internal-demo'], cwd };
   } else {
     const parts = Array.isArray(entry.command) ? entry.command : [entry.command];
     const [command, ...prefix] = stringList(parts, 'command');

@@ -3,16 +3,24 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { catalogPath, initialize, isObject, readCatalog, selectServer, serverDefinition } from '../src/catalog.js';
 
+import pkg from '../package.json' with { type: 'json' };
+import { invoke, sessionCall, sessionStatus, stopSession, startHost } from '../src/session.js';
+
 const help = `Usage:
   mcp-task init                            Create a catalog with a local demo
   mcp-task list [--json]                   List configured names offline
   mcp-task tools SERVER [--brief | --json] Show the selected server's tools
-  mcp-task call SERVER TOOL [key=value...] Run one tool and close the connection
+  mcp-task call SERVER TOOL [key=value...] Run one tool
+  mcp-task status [--json]                 List active sessions in this catalog
+  mcp-task stop SERVER                     Close one session in this workspace
 
 Options:
   --catalog FILE       Override MCP_TASK_CATALOG and the default catalog path
   --client NAME        Select a catalog section
   --root DIR           Set the workspace (default: current directory)
+  --keep-alive         Reuse a session for this server, client and workspace
+  --idle-seconds N     Close an idle session after N seconds (default: 300)
+  --version            Print the CLI version
   --timeout MS         Request timeout in milliseconds (default: 60000)
   --dry-run            Validate the selection without connecting
   --args JSON          Tool arguments as a JSON object
@@ -27,6 +35,9 @@ function parseCommand() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      'keep-alive': { type: 'boolean' },
+      'idle-seconds': { type: 'string' },
+      version: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
       catalog: { type: 'string' },
       client: { type: 'string' },
@@ -41,24 +52,33 @@ function parseCommand() {
     },
   });
   const [action, server, tool, ...pairs] = positionals;
+  if (values.version) return { action: 'version' };
   if (values.help || action === 'help' || !process.argv.slice(2).length) return { action: 'help' };
-  const shared = ['client', 'root', 'timeout', 'dry-run'];
+  const shared = ['client', 'root', 'timeout', 'dry-run', 'keep-alive', 'idle-seconds'];
   const allowed = new Map([
     ['init', []],
+    ['status', ['json']],
+    ['stop', ['client', 'root', 'dry-run']],
     ['list', ['json']],
     ['tools', [...shared, 'brief', 'json']],
     ['call', [...shared, 'args', 'args-file', 'output']],
   ]);
-  if (!allowed.has(action)) throw new Error('Expected init, list, tools or call. See mcp-task --help.');
+  if (!allowed.has(action)) throw new Error('Unknown command. See mcp-task --help.');
   for (const key of Object.keys(values)) {
     if (key !== 'catalog' && !allowed.get(action).includes(key)) throw new Error('Unexpected --' + key + ' for ' + action);
   }
-  if (['init', 'list'].includes(action) && positionals.length > 1) throw new Error('Unexpected argument for ' + action);
-  if (action === 'tools' && (!server || positionals.length !== 2)) throw new Error('Expected tools SERVER');
+  if (['init', 'list', 'status'].includes(action) && positionals.length > 1) throw new Error('Unexpected argument for ' + action);
+  if (['tools', 'stop'].includes(action) && (!server || positionals.length !== 2)) throw new Error('Expected ' + action + ' SERVER');
   if (action === 'call' && (!server || !tool)) throw new Error('Expected call SERVER TOOL');
   if (values.brief && values.json) throw new Error('Choose --brief or --json');
   const timeoutMs = Number(values.timeout ?? 60000);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) throw new Error('Invalid timeout');
+  if (values['idle-seconds'] !== undefined) {
+    if (!values['keep-alive']) throw new Error('--idle-seconds requires --keep-alive');
+    const seconds = Number(values['idle-seconds']);
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 2147483) throw new Error('Invalid idle timeout');
+    values.idleMs = seconds * 1000;
+  }
   return { action, server, tool, pairs, options: values, timeoutMs };
 }
 
@@ -90,11 +110,19 @@ function print(value) {
 
 async function main() {
   const { action, server, tool, pairs, options, timeoutMs } = parseCommand();
+  if (action === 'version') return print(pkg.version);
   if (action === 'help') return print(help);
   const path = catalogPath(options.catalog);
   if (action === 'init') {
     await initialize(path);
     return print('Created ' + path + '\nTry: mcp-task call demo echo message=hello');
+  }
+  if (action === 'status') {
+    const sessions = await sessionStatus(path);
+    if (options.json) return print(sessions);
+    if (!sessions.length) return print('No active sessions.');
+    for (const item of sessions) print(item.server + ' (' + item.client + ') ' + item.root + ' pid=' + item.pid);
+    return;
   }
   const catalog = await readCatalog(path);
   if (action === 'list') {
@@ -107,34 +135,41 @@ async function main() {
   const root = await realpath(options.root ?? process.cwd());
   if (!(await stat(root)).isDirectory()) throw new Error('--root must be a directory');
   const { source, entry } = selectServer(catalog, server, options.client);
+  const session = { path, server, root, client: source };
+  if (action === 'stop') {
+    if (options['dry-run']) return print({ action, server, root, client: source });
+    return print(await stopSession(session) ? 'Stopped ' + server : 'No active session for ' + server);
+  }
   const definition = await serverDefinition(server, entry, root);
   const args = action === 'call' ? await toolArguments(options, pairs) : undefined;
   const output = options.output ?? 'json';
   if (!['json', 'raw', 'text', 'markdown'].includes(output)) throw new Error('Unknown output format');
   if (options['dry-run']) return print({ action, server, tool, client: source, root, transport: definition.command.kind });
 
-  // Pass only the selected definition, without loading editor or workspace configs.
-  const { createRuntime, createCallResult } = await import('mcporter');
-  const runtime = await createRuntime({ servers: [definition], rootDir: root });
-  const request = { timeoutMs, disableOAuth: true };
-  try {
-    if (action === 'tools') {
-      const tools = await runtime.listTools(server, { ...request, includeSchema: !options.brief });
-      if (options.brief) return print(tools.map(item => item.name).join('\n'));
-      return print({ server, tools });
-    }
-    const raw = await runtime.callTool(server, tool, { ...request, args });
-    const result = createCallResult(raw);
-    if (raw?.isError) process.exitCode = 1;
-    if (output === 'raw') return print(raw);
-    if (output === 'text' || output === 'markdown') return print(result[output]() ?? raw);
-    console.log(JSON.stringify(result.structuredContent() ?? result.json() ?? raw, null, 2));
-  } finally {
-    await runtime.close();
+  const request = { action, tool, args, timeoutMs, brief: options.brief, idleMs: options.idleMs };
+  const raw = options['keep-alive']
+    ? await sessionCall(session, definition, request)
+    : await invoke(definition, root, request);
+
+  if (action === 'tools') {
+    if (options.brief) return print(raw.map(item => item.name).join('\n'));
+    return print({ server, tools: raw });
   }
+  if (raw?.isError) process.exitCode = 1;
+  if (output === 'raw') return print(raw);
+  const { createCallResult } = await import('mcporter');
+  const result = createCallResult(raw);
+  if (output === 'text' || output === 'markdown') return print(result[output]() ?? raw);
+  console.log(JSON.stringify(result.structuredContent() ?? result.json() ?? raw, null, 2));
 }
 
-main().catch(error => {
+async function dispatch() {
+  if (process.argv[2] === '--internal-demo') return import('../src/demo.js');
+  if (process.argv[2] === '--internal-host') return startHost(JSON.parse(process.argv[3]));
+  await main();
+}
+
+dispatch().catch(error => {
   const message = error.code === 'EEXIST' ? 'Catalog already exists. Choose another --catalog path.' : error.message;
   console.error('mcp-task: ' + message);
   process.exitCode = 1;
